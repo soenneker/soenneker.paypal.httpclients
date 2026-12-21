@@ -16,9 +16,9 @@ public sealed class PayPalOpenApiHttpClient : IPayPalOpenApiHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _clientId = $"{nameof(PayPalOpenApiHttpClient)}:{Guid.NewGuid():N}";
+    private readonly string _clientId = CreateCacheKey();
 
-    private const string _prodBaseUrl = "https://api-m.paypal.com";
+    private static readonly Uri _prodBaseAddress = new("https://api-m.paypal.com");
 
     public PayPalOpenApiHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -28,22 +28,30 @@ public sealed class PayPalOpenApiHttpClient : IPayPalOpenApiHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_clientId, (config: _config, baseUrl: _config["PayPal:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_clientId, _config, static config =>
         {
-            string accessToken = state.config["PayPal:AccessToken"] ?? state.config.GetStringStrict("PayPal:ApiKey");
-            string authHeaderName = state.config["PayPal:AuthHeaderName"] ?? "Authorization";
-            string authHeaderValueTemplate = state.config["PayPal:AuthHeaderValueTemplate"] ?? "Bearer {token}";
-            string authHeaderValue = authHeaderValueTemplate.Replace("{token}", accessToken, StringComparison.Ordinal);
+            string? baseUrl = config["PayPal:ClientBaseUrl"];
+            string accessToken = config["PayPal:AccessToken"] ?? config.GetStringStrict("PayPal:ApiKey");
+            string authHeaderName = config["PayPal:AuthHeaderName"] ?? "Authorization";
+            string? template = config["PayPal:AuthHeaderValueTemplate"];
+            string authHeaderValue = template is null ? "Bearer " + accessToken : template.Replace("{token}", accessToken, StringComparison.Ordinal);
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl),
+                BaseAddress = baseUrl is null ? _prodBaseAddress : new Uri(baseUrl),
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
                     {authHeaderName, authHeaderValue},
                 }
             };
         }, cancellationToken);
+    }
+
+    private static string CreateCacheKey()
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        Guid.NewGuid().TryWriteBytes(bytes);
+        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
     }
 
     public void Dispose()
